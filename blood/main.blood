@@ -1,7 +1,8 @@
 namespace checks
 
-/// Path checked by the Python `check_reboot` function.
-pub const REBOOT_PATH: str = "/run/reboot/-required"
+/// Ubuntu pending-reboot flag. The Python exercise checks the misspelled
+/// path `/run/reboot/-required`; this port uses the real file.
+pub const REBOOT_PATH: str = "/run/reboot-required"
 
 /// Host resolved by the Python `check_no_network` function.
 pub const NETWORK_HOST: str = "www.google.com"
@@ -99,7 +100,7 @@ pub fn check_disk_full(disk: str, min_gb: u64, min_percent: u64) -> bool needs {
 }
 
 /// Returns True if the root partition is full, False otherwise.
-/// The Python wrapper passes an undefined `disk`; this port uses `"/"`.
+/// Checks `/` with a 2 GiB / 10% free threshold.
 pub fn check_root_full() -> bool needs { Disk } fails { std.os.Errno, std.Malformed } {
     check_disk_full("/", 2, 10)?
 }

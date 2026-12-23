@@ -30,9 +30,17 @@ test "reboot check is false when the flag file is missing" {
 
 test "reboot check is true when the flag file exists" {
     provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all("/run/reboot")?
+        std.sys.Fs.make_dir_all("/run")?
         std.sys.Fs.write(REBOOT_PATH, b"")?
         assert check_reboot()
+    }
+}
+
+test "reboot check ignores the misspelled exercise path" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/run/reboot")?
+        std.sys.Fs.write("/run/reboot/-required", b"")?
+        assert !check_reboot()
     }
 }
 
@@ -80,7 +88,7 @@ test "evaluate reports success when every check passes" {
 
 test "run_checks reports the first live failure from injected services" {
     provide { std.sys.MemFs, Disk.Fixed(100 * 1_073_741_824, 20 * 1_073_741_824), std.sys.Dns.Memory } {
-        std.sys.Fs.make_dir_all("/run/reboot")?
+        std.sys.Fs.make_dir_all("/run")?
         std.sys.Fs.write(REBOOT_PATH, b"")?
         std.sys.DnsTable.set(NETWORK_HOST, ["1.2.3.4"])
         let report = run_checks()?

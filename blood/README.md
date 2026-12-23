@@ -15,7 +15,7 @@ blood build checks.main -o ./checks --release
 ./checks
 ```
 
-`blood test` runs 14 native tests. On this machine both `blood run` and the release binary print `Everything ok` and exit 0.
+`blood test` runs 15 native tests. On this machine both `blood run` and the release binary print `Everything ok` and exit 0.
 
 ## What was ported
 
@@ -23,23 +23,30 @@ The Python file defines three checks and a `main` that prints the first failure:
 
 | Check | Python | Blood |
 |---|---|---|
-| Pending reboot | `os.path.exists("/run/reboot/-required")` | `std.sys.Fs.exists` on the same path |
+| Pending reboot | intended path `/run/reboot-required` | `std.sys.Fs.exists("/run/reboot-required")` |
 | Root disk full | `shutil.disk_usage`, fail if free &lt; 2 GiB or free &lt; 10% | same thresholds; free/total from `statvfs` |
 | Network | `socket.gethostbyname("www.google.com")` | `std.sys.Dns.resolve("www.google.com")` |
 
 Success prints `Everything ok` and exits 0. The first failing check prints its message (`Pending Reboot`, `Root partition full`, or `No working network`) and exits 1.
 
-The Blood port actually runs those checks. The Python file as committed never calls `main()`, so `python3 all_checks.py` prints nothing and exits 0. Calling `main()` by hand then hits the bugs below.
+The Blood port implements the intended behaviour of the exercise. The Python file as committed never calls `main()`, so `python3 all_checks.py` prints nothing and exits 0.
 
-## What the port had to change
+## Original Python bugs
 
-These Python problems would not compile or would crash, so the Blood version uses the intended behaviour:
+The original `all_checks.py` has these bugs. The Blood port implements the intended behaviour instead:
 
-- `main()` is never invoked.
-- `check_root_full` uses an undefined name `disk`. The first working version passed `disk="/"`. The port checks `"/"`.
-- `check_disk_full` ends with `return false` (`NameError`; the builtin is `False`).
-- `everything_ok = false` is unreachable because the loop already calls `sys.exit(1)`.
-- The reboot path is `/run/reboot/-required`. Ubuntu writes `/run/reboot-required`. The port keeps the path the Python check uses.
+- The reboot path is `/run/reboot/-required`. The intended Ubuntu flag is `/run/reboot-required`.
+- `check_disk_full` ends with `return false`. Python's boolean is `False`; `false` is a `NameError` when that branch runs.
+- `check_root_full` references an undefined name `disk`. The intended call checks `"/"`.
+- `main()` is defined but never called, so running the script does nothing.
+- `everything_ok = false` is also lowercase, and it is unreachable because the loop already calls `sys.exit(1)`.
+
+## Intended behaviour
+
+- Pending reboot if `/run/reboot-required` exists.
+- Root partition full if free space is under 2 GiB (`2**30` bytes, as in the Python arithmetic) or under 10% free.
+- No working network if DNS lookup of `www.google.com` fails.
+- Print the first failing message and exit 1, otherwise print `Everything ok` and exit 0.
 
 ## What Blood could not do from the standard library
 
@@ -53,8 +60,8 @@ Measured on this Linux x86-64 host, Blood 0.0.19, CPython 3.12.3.
 
 | | Python | Blood |
 |---|---|---|
-| Implementation size | 52 lines (`all_checks.py`) | 140 lines (`main.blood`) plus 6-line `package.blood` |
-| Tests | none | 107 lines, 14 tests |
+| Implementation size | 52 lines (`all_checks.py`) | 141 lines (`main.blood`) plus 6-line `package.blood` |
+| Tests | none | 115 lines, 15 tests |
 | Runnable artifact | CPython plus the `.py` file | 271,464 byte debug binary; 123,360 byte `--release` binary |
 | Median wall time, 20 runs after warmup | 24.4 ms for the committed script (no-op); 27.6 ms for the same three checks run from `python3 -c` | 1.06 ms debug binary; 1.02 ms release binary |
 
