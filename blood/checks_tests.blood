@@ -1,0 +1,107 @@
+namespace checks
+
+test "disk is full when free GiB is below the minimum" {
+    // 1 GiB free of 100 GiB: under 2 GiB, even though percent free is high.
+    let du = DiskUsage { total: 100 * 1_073_741_824, free: 1_073_741_824 }
+    assert disk_is_full(du, 2, 10)
+}
+
+test "disk is full when free percent is below the minimum" {
+    // 5 GiB free of 100 GiB is 5% free: above 2 GiB, under 10%.
+    let du = DiskUsage { total: 100 * 1_073_741_824, free: 5 * 1_073_741_824 }
+    assert disk_is_full(du, 2, 10)
+}
+
+test "disk is not full when both thresholds are met" {
+    let du = DiskUsage { total: 100 * 1_073_741_824, free: 20 * 1_073_741_824 }
+    assert !disk_is_full(du, 2, 10)
+}
+
+test "disk is full when total size is zero" {
+    let du = DiskUsage { total: 0, free: 0 }
+    assert disk_is_full(du, 2, 10)
+}
+
+test "reboot check is false when the flag file is missing" {
+    provide { std.sys.MemFs } {
+        assert !check_reboot()
+    }
+}
+
+test "reboot check is true when the flag file exists" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/run/reboot")?
+        std.sys.Fs.write(REBOOT_PATH, b"")?
+        assert check_reboot()
+    }
+}
+
+test "root disk check uses the injected usage" {
+    provide { Disk.Fixed(100 * 1_073_741_824, 1_073_741_824) } {
+        assert check_root_full()?
+    }
+    provide { Disk.Fixed(100 * 1_073_741_824, 20 * 1_073_741_824) } {
+        assert !check_root_full()?
+    }
+}
+
+test "network check succeeds when the host resolves" {
+    provide { std.sys.Dns.Memory } {
+        std.sys.DnsTable.set(NETWORK_HOST, ["1.2.3.4"])
+        assert !check_no_network()
+    }
+}
+
+test "network check fails when the host does not resolve" {
+    provide { std.sys.Dns.Memory } {
+        assert check_no_network()
+    }
+}
+
+test "evaluate prints the first failing check" {
+    let reboot = evaluate(true, true, true)
+    assert reboot.code == 1
+    assert reboot.message == "Pending Reboot"
+
+    let disk = evaluate(false, true, true)
+    assert disk.code == 1
+    assert disk.message == "Root partition full"
+
+    let net = evaluate(false, false, true)
+    assert net.code == 1
+    assert net.message == "No working network"
+}
+
+test "evaluate reports success when every check passes" {
+    let ok = evaluate(false, false, false)
+    assert ok.code == 0
+    assert ok.message == "Everything ok"
+}
+
+test "run_checks reports the first live failure from injected services" {
+    provide { std.sys.MemFs, Disk.Fixed(100 * 1_073_741_824, 20 * 1_073_741_824), std.sys.Dns.Memory } {
+        std.sys.Fs.make_dir_all("/run/reboot")?
+        std.sys.Fs.write(REBOOT_PATH, b"")?
+        std.sys.DnsTable.set(NETWORK_HOST, ["1.2.3.4"])
+        let report = run_checks()?
+        assert report.code == 1
+        assert report.message == "Pending Reboot"
+    }
+}
+
+test "run_checks reports everything ok when injected services are healthy" {
+    provide { std.sys.MemFs, Disk.Fixed(100 * 1_073_741_824, 20 * 1_073_741_824), std.sys.Dns.Memory } {
+        std.sys.DnsTable.set(NETWORK_HOST, ["1.2.3.4"])
+        let report = run_checks()?
+        assert report.code == 0
+        assert report.message == "Everything ok"
+    }
+}
+
+test "live root disk usage is readable" {
+    provide { Disk.Live } {
+        let du = Disk.usage("/")?
+        assert du.total > 0
+        assert du.free <= du.total
+    }
+}

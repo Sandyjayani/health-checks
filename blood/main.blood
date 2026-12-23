@@ -1,0 +1,140 @@
+namespace checks
+
+/// Path checked by the Python `check_reboot` function.
+pub const REBOOT_PATH: str = "/run/reboot/-required"
+
+/// Host resolved by the Python `check_no_network` function.
+pub const NETWORK_HOST: str = "www.google.com"
+
+const GIB: u64 = 1_073_741_824
+
+/// Linux x86-64 `struct statvfs` (glibc). Blood's stdlib has no disk-usage API.
+@repr(C)
+priv struct StatVfs {
+    f_bsize: u64
+    f_frsize: u64
+    f_blocks: u64
+    f_bfree: u64
+    f_bavail: u64
+    f_files: u64
+    f_ffree: u64
+    f_favail: u64
+    f_fsid: u64
+    f_flag: u64
+    f_namemax: u64
+    f_type: u32
+    spare0: i32
+    spare1: i32
+    spare2: i32
+    spare3: i32
+    spare4: i32
+}
+
+@derive(Copy)
+pub struct DiskUsage {
+    total: u64
+    free: u64
+}
+
+pub struct Report {
+    code: u8
+    message: str
+}
+
+shareable extern service StatVfsSys {
+    fn statvfs(path: std.ffi.CStr, mut buf: StatVfs) -> i32 fails { std.os.Errno } = "statvfs"
+}
+
+/// Disk free/total bytes. Tests replace `Disk.Live` with `Disk.Fixed`.
+pub service Disk default Disk.Live {
+    fn usage(path: str) -> DiskUsage fails { std.os.Errno, std.Malformed }
+}
+
+layer Disk.Live: Disk needs { StatVfsSys } {
+    fn usage(path: str) -> DiskUsage fails { std.os.Errno, std.Malformed } {
+        provide { std.mem.Arena } {
+            let cpath = std.ffi.CStr.from_str(path)?
+            let buf = StatVfs {
+                f_bsize: 0, f_frsize: 0, f_blocks: 0, f_bfree: 0, f_bavail: 0,
+                f_files: 0, f_ffree: 0, f_favail: 0, f_fsid: 0, f_flag: 0,
+                f_namemax: 0, f_type: 0, spare0: 0, spare1: 0, spare2: 0,
+                spare3: 0, spare4: 0
+            }
+            StatVfsSys.statvfs(cpath, mut buf)?
+            DiskUsage {
+                total: buf.f_blocks * buf.f_frsize
+                free: buf.f_bavail * buf.f_frsize
+            }
+        }
+    }
+}
+
+/// In-memory disk for tests. `total` and `free` are bytes.
+layer Disk.Fixed(total: u64, free: u64): Disk {
+    fn usage(_path: str) -> DiskUsage {
+        DiskUsage { total, free }
+    }
+}
+
+/// True when `du` is under `min_gb` free or under `min_percent` free.
+/// Matches the Python arithmetic: GiB = free / 2**30, percent = 100 * free / total.
+pub fn disk_is_full(du: DiskUsage, min_gb: u64, min_percent: u64) -> bool {
+    if du.total == 0 {
+        return true
+    }
+    let percent_free = 100.0 * du.free.to_f64() / du.total.to_f64()
+    let gigabytes_free = du.free.to_f64() / GIB.to_f64()
+    gigabytes_free < min_gb.to_f64() || percent_free < min_percent.to_f64()
+}
+
+/// Returns True if the computer has a pending reboot.
+/// `os.path.exists` swallows errors and returns False; this does the same.
+pub fn check_reboot() -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(REBOOT_PATH) ?? false
+}
+
+/// Returns True if there isn't enough disk space, False otherwise.
+pub fn check_disk_full(disk: str, min_gb: u64, min_percent: u64) -> bool needs { Disk } fails { std.os.Errno, std.Malformed } {
+    disk_is_full(Disk.usage(disk)?, min_gb, min_percent)
+}
+
+/// Returns True if the root partition is full, False otherwise.
+/// The Python wrapper passes an undefined `disk`; this port uses `"/"`.
+pub fn check_root_full() -> bool needs { Disk } fails { std.os.Errno, std.Malformed } {
+    check_disk_full("/", 2, 10)?
+}
+
+/// Returns true if resolving Google's host fails, False otherwise.
+pub fn check_no_network() -> bool needs { std.sys.Dns } {
+    (try std.sys.Dns.resolve(NETWORK_HOST)).is_err()
+}
+
+/// First failing check wins, matching `sys.exit(1)` inside the Python loop.
+priv fn evaluate(reboot: bool, root_full: bool, no_network: bool) -> Report {
+    if reboot {
+        return Report { code: 1, message: "Pending Reboot" }
+    }
+    if root_full {
+        return Report { code: 1, message: "Root partition full" }
+    }
+    if no_network {
+        return Report { code: 1, message: "No working network" }
+    }
+    Report { code: 0, message: "Everything ok" }
+}
+
+pub fn run_checks() -> Report needs { std.sys.Fs, Disk, std.sys.Dns } fails { std.os.Errno, std.Malformed } {
+    evaluate(check_reboot(), check_root_full()?, check_no_network())
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, Disk, std.sys.Dns, std.sys.Stdio } {
+    try {
+        let report = run_checks()?
+        std.sys.Stdio.write_out("${report.message}\n")?
+        report.code
+    } catch {
+        std.os.Errno { .. } => 1
+        std.Malformed { .. } => 1
+        std.sys.IoError { .. } => 1
+    }
+}
